@@ -1,7 +1,10 @@
-__pycache__/
-*.pyc
-data/
-.env
-*.db
+# 构建镜像时不需要的东西
 .git
-venv/
+attic
+packages
+sessions
+tests
+.venv
+.pytest_cache
+**/__pycache__
+**/*.pyc

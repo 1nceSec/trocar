@@ -1,10 +1,20 @@
-venv/
-__pycache__/
-*.pyc
 .env
-.env.bak
-data/trocar.db
-data/settings.json
-data/temp/
-data/reports/
+.env.*
+!.env.example
+*.pem
+*.key
+*.ovpn
 data/
+tmp/
+.DS_Store
+Thumbs.db
+__pycache__/
+node_modules/
+
+# Per-task data (sessions/<task>/) holds target details, evidence and boards — runtime, never commit
+sessions/
+
+# Python
+*.pyc
+.venv/
+.pytest_cache/
