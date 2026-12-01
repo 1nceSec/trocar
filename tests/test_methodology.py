@@ -1,13 +1,12 @@
-"""方法论加载：规格文件读得全、模式选得对、提示词里只装当前 mode 的东西、退役的东西不再出现。"""
+"""方法论加载：内置提示词开箱能跑；规格文件是可选的叠加——文件读得全、模式选得对、提示词里只装当前 mode 的东西。"""
 from __future__ import annotations
 
-import shutil
 import unittest
 
 from helpers import REPO, TempDirCase
 
 from trocar.board import MODES, Task
-from trocar.methodology import ENGINE_NOTES, Methodology
+from trocar.methodology import DEFAULT_CORE, DEFAULT_IDENTITY, DEFAULT_MODES, DEFAULT_RULES, DEFAULT_SIGNALS, ENGINE_NOTES, Methodology
 
 
 class MethodologyTest(unittest.TestCase):
@@ -31,10 +30,11 @@ class MethodologyTest(unittest.TestCase):
                            "随便看看": "pentest", "": "pentest", None: "pentest"}.items():
             self.assertEqual(self.m.pick_mode(text), mode, text)
 
-    def test_skill_body_drops_frontmatter(self):
-        self.assertTrue(self.m.skill.startswith("---\n"))
-        self.assertFalse(self.m.skill_body.startswith("---"))
+    def test_builtin_core_is_loaded(self):
+        """仓库不带任何 skill：用的是引擎内置的核心纪律，没有 frontmatter，速查卡在里面。"""
+        self.assertEqual(self.m.skill, DEFAULT_CORE)
         self.assertIn("速查卡", self.m.skill_body)
+        self.assertFalse(self.m.skill.startswith("---"))
 
     def test_cheat_sheet_is_only_that_section(self):
         c = self.m.cheat_sheet()
@@ -45,7 +45,7 @@ class MethodologyTest(unittest.TestCase):
     def test_system_prompt_contents(self):
         t = Task.new("hunt", "https://app.example", ["*.example.com", "10.0.0.0/24"])
         p = self.m.system_prompt(t, credentials="Cookie: sid=abc", extra="补充一句")
-        for needle in ("# modes/hunt.md", self.m.modes["hunt"].strip(), "# skills/trocar-core/SKILL.md", self.m.skill_body.strip(),
+        for needle in ("# modes/hunt.md", self.m.modes["hunt"].strip(), self.m.skill_body.strip(),
                        "# rules/boundaries.md", self.m.rules.strip(), ENGINE_NOTES, "add_chain",
                        "授权范围（http_request 只允许这些主机，其余一律拦）：*.example.com、10.0.0.0/24",
                        "- 凭据：Cookie: sid=abc", "- 轮次上限：60", "补充一句"):
@@ -80,36 +80,82 @@ class MethodologyTest(unittest.TestCase):
         self.assertIn("creds（类型 / 主体 / 来源资产 / 有效）", g["redteam"])
         self.assertIn("set_stage", g["redteam"])
 
-    def test_example_specs_are_a_routed_skeleton(self):
-        """仓库里带的是示例规格：四个 mode 都有路线图和门禁两段，打法是占位；核心技能有速查卡和黑板纪律。"""
-        for mode, text in self.m.modes.items():
-            self.assertIn("## 路线图", text, mode)
-            self.assertIn("## 门禁", text, mode)
-            self.assertIn("## 打法（占位示例）", text, mode)
-        self.assertIn("## 黑板", self.m.skill)
-        self.assertIn("## 终止", self.m.skill)
-        self.assertIn("## 打法（占位示例）", self.m.skill)
-
-    def test_hunt_filter_says_writes_are_held(self):
-        """hunt 的写请求不交给裁判：滤镜里要告诉模型，常打的端点用「一直允许」立规则。"""
-        self.assertIn("一律挂起等人", self.m.modes["hunt"])
-        self.assertIn("一直允许", self.m.modes["hunt"])
-        self.assertIn("不出网", self.m.modes["audit"])
+    def test_repo_ships_no_methodology(self):
+        """仓库只给框架和门禁：根目录不放规格文件，skills/ 里不放 SKILL.md（只有一份说明）。谁往里加了方法论，这条就红。"""
+        for rel in ("AGENTS.md", "modes", "rules"):
+            self.assertFalse((REPO / rel).exists(), f"仓库里不该有 {rel}，方法论由用户自己放")
+        skills = REPO / "skills"
+        self.assertTrue((skills / "README.md").is_file())
+        self.assertEqual([p.name for p in skills.iterdir()], ["README.md"])
 
 
-class MissingSpecTest(TempDirCase):
-    def test_missing_files_are_reported_by_name(self):
-        with self.assertRaisesRegex(FileNotFoundError, "AGENTS.md"):
-            Methodology(self.tmp)
-        shutil.copy(REPO / "AGENTS.md", self.tmp / "AGENTS.md")
-        with self.assertRaisesRegex(FileNotFoundError, "SKILL.md"):
-            Methodology(self.tmp)
-        for folder in ("skills", "rules", "modes"):
-            shutil.copytree(REPO / folder, self.tmp / folder)
-        self.assertEqual(Methodology(self.tmp).modes, Methodology().modes)   # 只靠这四样规格就能加载
-        (self.tmp / "modes" / "hunt.md").unlink()
-        with self.assertRaisesRegex(FileNotFoundError, r"modes.hunt\.md"):
-            Methodology(self.tmp)
+class OptionalSpecTest(TempDirCase):
+    """引擎自带内置提示词；AGENTS.md / modes / rules / skills 都是可选的叠加，给了就替换内置的。"""
+
+    def test_empty_dir_runs_on_builtin_specs(self):
+        m = Methodology(self.tmp)
+        self.assertEqual(m.identity, DEFAULT_IDENTITY)
+        self.assertEqual(m.rules, DEFAULT_RULES)
+        self.assertEqual(m.modes, {mode: DEFAULT_MODES[mode] for mode in MODES})
+        self.assertEqual(m.skills, [])
+        self.assertEqual(m.signals, DEFAULT_SIGNALS)          # 没有路由表就用内置的
+        self.assertIn("核心纪律（引擎内置）", m.skill_body)
+        self.assertIn("无 PoC ≠ 漏洞", m.cheat_sheet())
+        p = m.system_prompt(Task.new("hunt", "https://x.example"))   # 开箱就能拼出提示词
+        self.assertIn(DEFAULT_MODES["hunt"].strip(), p)
+        self.assertIn(DEFAULT_RULES.strip(), p)
+        self.assertIn("# modes/hunt.md（内置）", p)
+        self.assertEqual(m.spec_summary()["skills"], [])
+
+    def test_files_replace_builtins_per_piece(self):
+        (self.tmp / "AGENTS.md").write_text("# 我的身份\n\n| 用户信号 | mode |\n|---|---|\n| 甲 | `audit` |\n\n正文", encoding="utf-8")
+        (self.tmp / "modes").mkdir()
+        (self.tmp / "modes" / "hunt.md").write_text("# 我的 hunt 滤镜\n\n我的规则", encoding="utf-8")
+        (self.tmp / "rules").mkdir()
+        (self.tmp / "rules" / "boundaries.md").write_text("# 我的红线\n\n1. 只打我给的", encoding="utf-8")
+        m = Methodology(self.tmp)
+        self.assertEqual(m.identity_source, "AGENTS.md")
+        self.assertEqual(m.signals, [(["甲"], "audit")])
+        self.assertEqual(m.pick_mode("做个甲"), "audit")
+        self.assertEqual(m.modes["hunt"], "# 我的 hunt 滤镜\n\n我的规则")   # 给了就整个替换
+        self.assertEqual(m.mode_sources["hunt"], "modes/hunt.md")
+        self.assertEqual(m.modes["pentest"], DEFAULT_MODES["pentest"])    # 没给的仍是内置
+        self.assertEqual(m.rules, "# 我的红线\n\n1. 只打我给的")
+        self.assertEqual(m.spec_summary(), {"root": str(self.tmp), "identity": "AGENTS.md", "rules": "rules/boundaries.md",
+                                            "modes": {"hunt": "modes/hunt.md", "pentest": "内置", "redteam": "内置", "audit": "内置"},
+                                            "skills": [], "builtin_skills": True})
+
+    def test_skills_dir_is_scanned_sorted_and_frontmatter_stripped(self):
+        skills = self.tmp / "skills"
+        (skills / "zeta").mkdir(parents=True)
+        (skills / "zeta" / "SKILL.md").write_text("---\nname: zeta\n---\n\n## 速查卡（换方向前必须重读）\n\n- 后加载的速查卡\n\n---\n\n## 其它\n\nzeta 正文", encoding="utf-8")
+        (skills / "alpha").mkdir()
+        (skills / "alpha" / "SKILL.md").write_text("---\nname: alpha\n---\n\n## 速查卡（换方向前必须重读）\n\n- 第一份的速查卡\n\n---\n\n## 黑板\n\nalpha 正文", encoding="utf-8")
+        (skills / "not-a-skill").mkdir()
+        (skills / "not-a-skill" / "README.md").write_text("没有 SKILL.md 的目录不算技能", encoding="utf-8")
+        (skills / " stray.md").write_text("游离的文件不算技能", encoding="utf-8")
+        m = Methodology(self.tmp)
+        self.assertEqual([n for n, _ in m.skills], ["alpha", "zeta"])        # 按目录名排序
+        body = m.skill_body
+        self.assertNotIn("name: alpha", body)                                 # frontmatter 去掉了
+        self.assertLess(body.index("# skills/alpha/SKILL.md"), body.index("# skills/zeta/SKILL.md"))
+        self.assertIn("alpha 正文", body)
+        self.assertIn("zeta 正文", body)
+        self.assertNotIn("没有 SKILL.md", body)
+        self.assertTrue(m.cheat_sheet().startswith("- 第一份的速查卡"))          # 取第一份带速查卡的
+        self.assertEqual(m.skill_sources, ["skills/alpha/SKILL.md", "skills/zeta/SKILL.md"])
+        p = m.system_prompt(Task.new("pentest", "x"))
+        self.assertIn("# skills/zeta/SKILL.md", p)                            # 多份技能都进提示词
+
+    def test_skills_override_builtin_core(self):
+        skills = self.tmp / "skills"
+        (skills / "mine").mkdir(parents=True)
+        (skills / "mine" / "SKILL.md").write_text("---\nname: mine\n---\n\n# 我的打法\n\n## 速查卡（换方向前必须重读）\n\n- 我的速查卡\n\n---\n\n## 黑板\n\n内容", encoding="utf-8")
+        m = Methodology(self.tmp)
+        self.assertNotIn("核心纪律（引擎内置）", m.skill_body)                 # 给了技能就不再带内置的核心纪律
+        self.assertIn("# 我的打法", m.skill_body)
+        self.assertEqual(m.cheat_sheet(), "- 我的速查卡")
+        self.assertEqual(m.spec_summary()["builtin_skills"], False)
 
 
 if __name__ == "__main__":

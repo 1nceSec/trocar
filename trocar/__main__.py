@@ -154,7 +154,8 @@ def cmd_run(args) -> int:
     else:
         if not (args.target or "").strip():
             raise ValueError("新建任务要给 --target；续做旧任务用 --resume <任务 id>")
-        task = service.create(args.mode, args.target, _scope(args.scope), args.credentials or "", args.max_rounds)
+        cn_src = None if args.profile == "auto" else args.profile == "cn-src"
+        task = service.create(args.mode, args.target, _scope(args.scope), args.credentials or "", args.max_rounds, cn_src=cn_src)
         task_id, runner = task.id, service.runners[task.id]
         print(f"任务 {task_id}")
     try:
@@ -281,6 +282,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--adopt-history", choices=["ask", "yes", "no"], default="ask",
                    help="续做门禁升级前的旧任务：要不要把它升级前已执行过的合规写端点立成允许规则。ask = 终端可交互就问一句（默认），yes / no = 不问")
     p.add_argument("--credentials", help="凭据（Cookie 等），只进本次任务的提示词，不落盘")
+    p.add_argument("--profile", choices=["auto", "cn-src", "default"], default="auto",
+                   help="合规档：cn-src = 国内 SRC 资产（红线档，hunt 的写请求一律挂起），default = 默认口径，auto = 按模式默认（挖洞算国内 SRC，其它默认）")
     p.add_argument("--max-rounds", type=int, default=60)
     p.set_defaults(fn=cmd_run)
 

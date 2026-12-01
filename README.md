@@ -13,30 +13,27 @@
 
 ## 这是什么？
 
-Trocar 是一个 Python 标准库实现的引擎：把一套安全测试的**方法论**（Markdown 规格文件）跑成自主任务——循环归代码，黑板是真值，每个工具调用都过门禁，看板可视化。不依附任何现成的 Agent 宿主，零第三方依赖，支持 Docker。设计上参考 ZCode（方法论即规格）和 DSH（对抗证伪），任务可视化参考 ARTEX（探索图 / 发现 / 前沿 / 活动流）。
+Trocar 是一个 Python 标准库实现的引擎：把一套安全测试的**方法论**跑成自主任务——循环归代码，黑板是真值，每个工具调用都过门禁，看板可视化。零第三方依赖，不依附任何 Agent 宿主，支持 Docker。
 
-四个业务模式：`pentest`（渗透测试，覆盖矩阵）、`hunt`（挖洞，升链表）、`redteam`（红队，Kill Chain）、`audit`（代码审计，账本 + 候选证伪）。
+**仓库里只有框架和门禁，不带方法论。** 引擎自带一套内置的通用提示词（板怎么记、门禁怎么配合、什么时候收工），开箱就能跑。你的打法以 **skill** 的形式放进 `skills/` 目录，见 [skills/README.md](skills/README.md)。设计上参考 ZCode（方法论即规格）和 DSH（对抗证伪），任务可视化参考 ARTEX（探索图 / 发现 / 前沿 / 活动流）。
 
-**方法论是插拔的。** 仓库里带的是一套脱敏的**示例规格**（`AGENTS.md`、`modes/`、`skills/trocar-core/SKILL.md`、`rules/boundaries.md`），只描述板怎么记、门禁怎么配合，打法部分是占位。换成你自己的方法论只需要改这几个文件，引擎在启动时把它们拼进系统提示词，代码里不复制它们的内容；也可以用 `--root <规格目录>` 指到仓库之外。
+四个业务模式：`pentest`（渗透测试，覆盖矩阵）、`hunt`（漏洞挖掘，升链表）、`redteam`（红队，Kill Chain）、`audit`（代码审计，账本 + 候选证伪）。
 
 ## 形态
 
 ```
-AGENTS.md                     全局身份 + 模式路由表（引擎启动时加载）
-modes/<mode>.md               各模式的滤镜：报什么 / 路线图 / 门禁（示例规格）
-skills/trocar-core/SKILL.md   速查卡 + 黑板纪律 + 门禁配合（示例规格）
-rules/boundaries.md           红线（示例规格）
-trocar/                       引擎（约 3900 行，零第三方依赖）
-  board.py                    任务板：编号分配、引用校验、四个 mode 的路线图、进度
-  methodology.py              规格加载 → 系统提示词
+trocar/                       引擎（约 4200 行，零第三方依赖）
+  board.py                    任务板：编号分配、引用校验、四个 mode 的路线图、模式切换
+  methodology.py              内置提示词 + 可选叠加（AGENTS.md / modes / rules / skills）
   llm.py                      模型调用：可配置的动态调用（anthropic / openai 协议，只用标准库 HTTP）
   tools.py                    工具：board_view / board_update / http_request / run_command / 文件 / ask_user / finish
   guard.py                    门禁：确定性规则 → 任务规则 → 裁判 → 挂起等人
   agent.py                    循环：调模型 → 执行工具 → 回写板；存盘、留痕、跨进程任务锁
   web.py                      看板服务 + 任务接口
-  render.py / static/         看板页面（自包含 HTML，探索图按最长路径分层、重心法排序）
+  render.py / static/         看板页面（自包含 HTML）
   __main__.py                 命令行：serve / run / render / tick / guard
-tests/                        unittest 套件（211 个，只用标准库），python -X utf8 -m unittest discover -s tests
+skills/                       你的 skill 放这里（每个子目录一份 SKILL.md）；仓库里只有一份说明
+tests/                        unittest 套件（230 个，只用标准库）
 ```
 
 ## 用法
@@ -50,44 +47,27 @@ TROCAR_LLM_MODEL=…  TROCAR_LLM_API_KEY=…
 TROCAR_LLM_MAX_TOKENS / TROCAR_LLM_TIMEOUT / TROCAR_LLM_EXTRA   可选
 ```
 
-命令行（同步跑完出结论，任务停下来等回答时直接在终端里问）：
-
 ```powershell
-python -m trocar run --mode hunt --target https://目标 --scope "*.example.com,10.0.0.0/24" --credentials "Cookie: …"
+python -m trocar run --mode hunt --target https://目标 --scope "*.example.com,10.0.0.0/24"   # 同步跑完出结论
 python -m trocar run --resume <任务id>            # 续做：暂停 / 跑满 / 中断的任务从板上接着打
-python -m trocar render sessions\<任务目录>       # 只出看板页面
-```
-
-服务（看板 + 新建 / 回答 / 停止）：
-
-```powershell
-python -m trocar serve --port 8000 --sessions sessions    # 默认只绑 127.0.0.1
+python -m trocar run --root D:\my-specs --mode pentest --target https://目标    # 方法论放在仓库之外
+python -m trocar serve --port 8000 --sessions sessions    # 看板，默认只绑 127.0.0.1
 ```
 
 Docker：
 
 ```powershell
 docker build -t trocar .
-# 只给本机用（端口只映射到 127.0.0.1）：
 docker run --rm -p 127.0.0.1:8000:8000 -v trocar-data:/data -e TROCAR_LOCAL_ONLY=1 -e TROCAR_LLM_… trocar
-# 给别的机器用（必须带口令）：
-docker run --rm -p 8000:8000 -v trocar-data:/data -e TROCAR_TOKEN=一串口令 -e TROCAR_LLM_… trocar
+docker run --rm -p 8000:8000 -v trocar-data:/data -e TROCAR_TOKEN=一串口令 -e TROCAR_LLM_… trocar   # 给别的机器用必须带口令
 ```
-
-任务数据（板 / 留痕 / 证据）在任务的会话目录里：`task.json`（板）、`transcript.jsonl`（每轮模型输出与工具结果，含问答）、`http.log`（带序号的请求记录，板上引用它当证据位置）、`guard.log`（门禁的每次判定）、`files/`（存档的响应）、`run.lock`（跨进程任务锁）。
 
 ## 看板
 
-每个任务一块板：**探索图**（事实 F-n → 意图 I-n → 发现 V-n → 目标，连线是血缘）、**发现**、**意图前沿**、**事实**、**路线图**（pentest 覆盖矩阵 / hunt 升链表 / redteam Kill Chain / audit 账本）、**决策时间线**、**引擎活动流**、**门禁**（待审卡、拦截历史、任务规则）。服务模式下页面每 2 秒查一次状态戳，板变了自动刷新。
-
-## 安全模型
-
-- 默认只绑 127.0.0.1；**没设口令时一律校验 Host 头**（挡 DNS 重绑定）
-- 对外暴露必须设口令（`--token` / `TROCAR_TOKEN`），恒时比较
-- 写操作校验 Origin / Sec-Fetch-Site：别的网页没法向本服务提交表单
-- `http_request` 只放行授权范围内的主机，**每一跳重定向都重新查**；敏感请求头的值在留痕里隐去
-- `read_file` / `write_file` 只准在任务目录内；板的存档、留痕、门禁文件模型不能碰
-- 凭据只进当前任务的提示词，不落盘；一个任务同一时刻只被一个进程跑（文件锁）
+- **总览**：新建任务（四个模式各带说明）、**方法论面板**（身份 / 红线 / 各 mode 来自文件还是内置、加载了哪些 skill、裁判配没配）、每个任务一张卡片。
+- **任务页**：探索图（事实 F-n → 意图 I-n → 发现 V-n → 目标，连线是血缘）、发现、意图前沿、事实、路线图、决策时间线、引擎活动流、门禁（待审卡 / 拦截历史 / 任务规则）。
+- **切换模式**：任务没在跑时可以在任务页切换四个模式或合规档。事实、意图、发现保留，路线图按新模式重建，下次续跑用新模式的提示词从头起。
+- **合规档**：勾「国内 SRC 资产」才走红线档——hunt 模式下范围内的写请求一律挂起等人，裁判从严。不勾按模式默认（挖洞默认算国内 SRC，其它模式默认口径）。任务页和总览卡片上都标着当前档位和门禁口径。
 
 ## 门禁
 
@@ -104,13 +84,21 @@ TROCAR_JUDGE_MODEL=<Flash 类模型名>      # 或 --judge-model；不设 = 用�
 TROCAR_JUDGE_TIMEOUT=60                   # 裁判单次最长秒数
 ```
 
-裁判能看到命令里引用的任务目录脚本的开头部分；缓存按「命令 + 脚本内容」做键。hunt 模式的写请求不交给裁判，一律挂起等人（可用规则按端点放宽）。audit 模式不出网。挂起时任务暂停、面板出待审卡（允许一次 / 一直允许 / 拒绝），批准后引擎重放这次调用，拒绝会把理由回给模型。
+裁判能看到命令里引用的任务目录脚本的开头部分；缓存按「命令 + 脚本内容」做键。挂起时任务暂停、面板出待审卡（允许一次 / 一直允许 / 拒绝），批准后引擎重放这次调用，拒绝会把理由回给模型。`audit` 模式不出网。
+
+## 安全模型
+
+- 默认只绑 127.0.0.1；没设口令时一律校验 Host 头（挡 DNS 重绑定）；对外暴露必须设口令，恒时比较
+- 写操作校验 Origin / Sec-Fetch-Site
+- `http_request` 只放行授权范围内的主机，每一跳重定向都重新查；敏感请求头的值在留痕里隐去
+- 文件工具只准在任务目录内；板的存档、留痕、门禁文件模型不能碰
+- 凭据只进当前任务的提示词，不落盘；一个任务同一时刻只被一个进程跑（文件锁）
 
 ## v2 变了什么
 
-v1 是一个带数据库和模板的 Web 应用。v2 把它收敛成标准库引擎：去掉数据库、模板和外部依赖，状态全在任务目录；循环、路线图、门禁都归代码，方法论变成可插拔的规格文件。v1 的代码保留在 `v1.x` 标签里。
+v1 是一个带数据库和模板的 Web 应用。v2 把它收敛成标准库引擎：去掉数据库、模板和外部依赖，状态全在任务目录；循环、路线图、门禁都归代码，方法论变成可插拔的 skill。v1 的代码保留在 `v1.x` 标签里。
 
 ## 没做的
 
-- 工具镜像：当前镜像只有引擎 + 规格目录，nmap / nuclei / sqlmap 这类外部工具要另起 toolset 镜像再挂给 `run_command`
+- 工具镜像：当前镜像只有引擎，nmap / nuclei / sqlmap 这类外部工具要另起 toolset 镜像再挂给 `run_command`
 - 多资产并行调度、自动报告生成还没进引擎

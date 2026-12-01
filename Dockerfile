@@ -22,10 +22,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# 规格目录只带方法论；trocar/ 是引擎。attic/、packages/、sessions/、tests/ 由 .dockerignore 挡在外面
-COPY AGENTS.md README.md ./
-COPY modes ./modes
-COPY rules ./rules
+# 引擎自带内置提示词，镜像里不带任何方法论。要带自己的方法论：把 AGENTS.md、modes/、rules/ 放进仓库根目录，
+# 再把下面三行 COPY 的注释去掉。skills/ 里放你自己的技能（每个子目录一份 SKILL.md）。
+# tests/、sessions/、.venv 由 .dockerignore 挡在外面
+COPY README.md ./
+# COPY AGENTS.md ./
+# COPY modes ./modes
+# COPY rules ./rules
 COPY skills ./skills
 COPY trocar ./trocar
 

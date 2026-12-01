@@ -379,6 +379,60 @@ def _stamp_url(path: str, token: str) -> str:
     return path + (f"?token={urllib.parse.quote(token, safe='')}" if token else "")
 
 
+# ---------- 模式与门禁口径 ----------
+MODE_HINT = {
+    "hunt": "漏洞挖掘（SRC / 众测 / 赏金）：路线图是升链表，出洞后至少升一层再换面",
+    "pentest": "渗透测试：路线图是覆盖矩阵（接口 × 漏洞类型），含低危，每格都要有交代",
+    "redteam": "红队评估：路线图是 Kill Chain，打点 → 立足 → 横向 → 旗标达成",
+    "audit": "代码审计（白盒）：路线图是审计账本，候选要证伪；不出网",
+}
+
+
+def gate_policy(task) -> str:
+    """这个任务当前的门禁口径，一句话。"""
+    if task.mode == "audit":
+        return "不出网：范围内 GET 也拒、联网命令拒；本地脚本进裁判"
+    if task.mode == "hunt":
+        return "国内 SRC 红线档：范围内的写请求一律挂起等人" if task.cn_src else "默认口径：范围内的写请求进裁判"
+    return "范围内的状态变更请求进裁判；破坏类端点挂起等人"
+
+
+def _policy_chips(task) -> str:
+    tier = "国内 SRC 红线档" if task.cn_src else "默认口径"
+    return (f'<span class="chip"><b>合规档</b>{tier}</span>'
+            f'<span class="chip" title="{esc(gate_policy(task))}"><b>门禁口径</b>{esc(gate_policy(task))}</span>')
+
+
+def _mode_options(current: str) -> str:
+    return "".join(f'<option value="{m}"{" selected" if m == current else ""}>{esc(MODE_LABEL[m])}（{m}）</option>' for m in MODE_LABEL)
+
+
+def _mode_switch(task, token: str) -> str:
+    """任务没在跑时才能切：事实 / 意图 / 发现保留，路线图按新模式重建。"""
+    base = f"/tasks/{task.id}"
+    return (f'<div class="ask"><b>切换模式</b><div>事实、意图、发现保留；路线图按新模式重建；下次续跑用新模式的提示词从头起。</div>'
+            f'<form class="ask-form" method="post" action="{base}/mode">{_token_fields(token)}'
+            f'<select name="mode" required>{_mode_options(task.mode)}</select>'
+            f'<label class="check"><input type="checkbox" name="cn_src"{" checked" if task.cn_src else ""}> 国内 SRC 资产（红线档）</label>'
+            f'<button type="submit">切换</button></form></div>')
+
+
+def _spec_panel(spec: dict | None) -> str:
+    """总览页的「方法论」面板：加载了什么、来自文件还是内置、裁判配没配。"""
+    if not spec:
+        return ""
+    def src(s: str) -> str:
+        return f'<span class="stx st-done">{esc(s)}</span>' if s != "内置" else '<span class="stx st-pending">内置</span>'
+    modes = " ".join(f'<span class="chip"><b>{esc(m)}</b>{src(spec["modes"].get(m, "内置"))}</span>' for m in MODE_LABEL)
+    skills = "、".join(esc(s) for s in spec.get("skills", [])) or "没有，用引擎内置的核心纪律"
+    judge = '<span class="stx st-done">已配置</span>' if spec.get("judge") else '<span class="stx st-pending">未配置：灰区调用会挂起等人</span>'
+    rows = [("身份与路由表", src(spec.get("identity", "内置"))), ("红线", src(spec.get("rules", "内置"))),
+            ("各 mode", modes), ("技能（skills/）", skills), ("裁判", judge)]
+    body = "".join(f"<tr><td>{esc(k)}</td><td>{v}</td></tr>" for k, v in rows)
+    return _panel("方法论 <span class=\"sub\">加载自 " + esc(spec.get("root", "")) + "</span>",
+                  '<div class="scroller-t"><table class="spec"><tbody>' + body + "</tbody></table></div>", "spec-panel")
+
+
 # ---------- 整页 ----------
 def _page(title: str, body: str, *, live_url: str = "", token: str = "") -> str:
     csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:" + ("; script-src 'unsafe-inline'; connect-src 'self'" if live_url else "")
@@ -473,7 +527,7 @@ def task_html(task, *, live: bool = False, token: str = "", stamp=None, guard_lo
     if task.summary or task.next_step:
         header += '<div class="banners">' + (f'<div class="banner"><b>结论</b><span>{esc(task.summary)}</span></div>' if task.summary else "")
         header += (f'<div class="banner b-next"><b>下一步</b><span>{esc(task.next_step)}</span></div>' if task.next_step else "") + "</div>"
-    header += f'<div class="metas"><span class="chip"><b>授权范围</b>{esc("、".join(task.scope) or "未设")}</span></div></header>'
+    header += f'<div class="metas"><span class="chip"><b>授权范围</b>{esc("、".join(task.scope) or "未设")}</span>{_policy_chips(task)}</div></header>'
     if task.status == "failed":
         header += f'<div class="warn"><b>任务出错</b><div>{esc(task.summary or "引擎异常，详见任务目录下的 engine-error.log")}</div></div>'
     if task.status == "paused" and task.guard_pending:
@@ -495,6 +549,8 @@ def task_html(task, *, live: bool = False, token: str = "", stamp=None, guard_lo
         header += (f'<div class="ask"><b>任务已结束</b><div>要接着跑就点「继续跑」，可以先写一句补充（换了方向、补了材料）。</div>'
                    f'<form class="ask-form" method="post" action="{base}/answer">{_token_fields(token)}<input name="answer" placeholder="可选：补充说明，留空直接继续">'
                    f'<button type="submit">继续跑</button></form></div>')
+    if task.status != "running":
+        header += _mode_switch(task, token)
     findings_title = f'发现 <span class="sub">找到什么</span><span class="badge">{len(task.findings)}</span>'
     frontier_title = f'意图前沿 <span class="sub">待打 / 进行中 / 卡住</span><span class="badge">{len(task.open_intents())}</span>'
     body = [header, _kpi(task, progress),
@@ -509,27 +565,32 @@ def task_html(task, *, live: bool = False, token: str = "", stamp=None, guard_lo
     return page.replace('<link rel="icon" href="data:,">', '<link rel="icon" href="data:,">\n' + stamp_meta, 1) if stamp_meta else page
 
 
-def index_html(tasks: list, *, live: bool = False, token: str = "", stamp=None) -> str:
-    """任务总览：新建任务 + 每个任务一张卡片。"""
-    modes = "".join(f'<option value="{m}">{label}</option>' for m, label in MODE_LABEL.items())
+def index_html(tasks: list, *, live: bool = False, token: str = "", stamp=None, spec: dict | None = None) -> str:
+    """任务总览：新建任务 + 方法论面板 + 每个任务一张卡片。spec 是 Service.spec_summary() 的结果，不传就不出面板。"""
+    modes = "".join(f'<option value="{m}">{label}（{m}）</option>' for m, label in MODE_LABEL.items())
+    hints = "<br>".join(f"<b>{label}</b>：{MODE_HINT[m]}" for m, label in MODE_LABEL.items())
     form = (_panel("新建任务", '<form class="new-task" method="post" action="/tasks">' + _token_fields(token)
                    + '<label for="nt-mode">模式</label><select id="nt-mode" name="mode" required>' + modes + '</select>'
+                   + f'<span></span><div class="hint">{hints}</div>'
                    + '<label for="nt-target">目标</label><input id="nt-target" name="target" required placeholder="https://目标 或 源码目录">'
                    + '<label for="nt-scope">授权范围</label><input id="nt-scope" name="scope" placeholder="可选；主机 / *.域名 / 网段，逗号分隔。不填 = 只限目标主机">'
                    + '<label for="nt-cred">凭据</label><input id="nt-cred" name="credentials" placeholder="可选；Cookie 等，只进本次任务的提示词，不落盘">'
                    + '<label for="nt-rounds">轮次上限</label><input id="nt-rounds" name="max_rounds" type="number" min="1" max="500" value="60">'
+                   + '<label for="nt-cn">合规档</label><div class="hint"><label class="check" for="nt-cn"><input id="nt-cn" type="checkbox" name="cn_src"> 国内 SRC 资产（红线档）</label>'
+                   + '<br>不勾 = 按模式默认：挖洞默认按国内 SRC，其它模式默认口径。建好后在任务页可以改。</div>'
                    + '<span></span><button class="go" type="submit">开始</button></form>', "new"))
     cards = []
     for t in tasks:
         p = t.progress()
         head = p["value"] or (f"{p['pct']}%" if p["pct"] is not None else "—")
-        cards.append(f'<a class="task m-{esc(t.mode)}" href="{esc(_stamp_url(f"/tasks/{t.id}", token))}"><div class="thead"><span class="mode m-{esc(t.mode)}">{esc(MODE_LABEL.get(t.mode, t.mode))}</span>'
+        tier = " · 国内 SRC" if t.cn_src else ""
+        cards.append(f'<a class="task m-{esc(t.mode)}" href="{esc(_stamp_url(f"/tasks/{t.id}", token))}"><div class="thead"><span class="mode m-{esc(t.mode)}">{esc(MODE_LABEL.get(t.mode, t.mode))}{tier}</span>'
                      f'{_status_chip(t)}<span class="muted">{esc(when(t.updated))}</span></div><h3>{esc(t.target or t.id)}</h3>'
                      + (f'<div class="sum">{esc(t.summary or t.question)}</div>' if (t.summary or t.question) else "")
                      + f'<div class="stats"><span>发现 <b>{len(t.findings)}</b></span><span>意图待办 <b>{len(t.open_intents())}</b></span>'
                      f'<span>{esc(p["label"])} <b>{esc(head)}</b></span><span>事实 <b>{len(t.facts)}</b></span></div></a>')
     body = (f'<header><div class="titlebar"><h1>Trocar</h1><span class="muted">{len(tasks)} 个任务 · 按最近更新排序</span></div></header>'
-            + form + (f'<div class="tasks">{"".join(cards)}</div>' if cards else '<div class="empty panel">还没有任务。在上面新建一个。</div>'))
+            + form + _spec_panel(spec) + (f'<div class="tasks">{"".join(cards)}</div>' if cards else '<div class="empty panel">还没有任务。在上面新建一个。</div>'))
     page = _page("Trocar", body, live_url="/stamp" if live and stamp is not None else "", token=token)
     if live and stamp is not None:
         page = page.replace('<link rel="icon" href="data:,">', f'<link rel="icon" href="data:,">\n<meta name="trocar-stamp" content="{esc(stamp)}">', 1)

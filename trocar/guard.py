@@ -6,7 +6,7 @@
   规则只能放宽「裁判 / 挂起」类的调用，覆盖不了第一段的拒绝和 mode 硬策略的拒绝。
 - 第三段（裁判）：只判灰区（pentest / redteam 里范围内的状态变更请求、联网命令、本地脚本执行）。裁判只判
   「这一步的直接效果」，判不了就挂起。裁判不可达走兜底：灰区一律挂起等人——不静默放行，也不一刀切拦。
-- hunt 更紧：打的是第三方生产环境，范围内的写请求不交给裁判，一律挂起（规则可按端点放宽）。
+- hunt 更紧：国内 SRC 资产（cn_src）打的是第三方生产环境，范围内的写请求不交给裁判，一律挂起（规则可按端点放宽）；其它资产的 hunt 写请求进裁判。
 - 挂起（ASK）：任务暂停，面板出待审卡：允许一次 / 一直允许（生成规则）/ 拒绝。
   明确破坏类（注销、改密、支付转账、群发、批量注册、DoS 形态）命中即挂起，不交给裁判。
 - 旧任务迁移：门禁升级前跑过的任务没有规则表，续做前可把已执行过、现在口径下仍合规的写端点立成规则。
@@ -282,12 +282,14 @@ class Guard:
     task_dir：给了才看得到命令里引用的脚本内容——裁判只看命令字符串时，每个脚本都是「内容未知」，只会挂起。"""
 
     def __init__(self, mode_getter: Callable[[], str], scope_getter: Callable[[], list[str]],
-                 rules_path: Path | None = None, log_path: Path | None = None, judge: Any = None, task_dir: Path | None = None):
+                 rules_path: Path | None = None, log_path: Path | None = None, judge: Any = None, task_dir: Path | None = None,
+                 cn_src_getter: Callable[[], bool] | None = None):
         self.mode_getter, self.scope_getter = mode_getter, scope_getter
         self.rules_path = Path(rules_path) if rules_path else None
         self.log_path = Path(log_path) if log_path else None
         self.task_dir = Path(task_dir).resolve() if task_dir else None
         self.judge = judge          # 注入：LLMGuardJudge 或任何带 .judge(request)->dict 的对象；None = 无裁判走兜底
+        self.cn_src_getter = cn_src_getter or (lambda: False)   # 国内 SRC 资产才走红线档
         self._lock = threading.RLock()
         self._tickets: set[tuple[str, str]] = set()
         self._judge_cache: dict[tuple[str, str], Verdict] = {}   # 同工具同参数（脚本连内容）的裁判决策缓存（进程内；重启清空）
@@ -316,11 +318,17 @@ class Guard:
     def mode(self) -> str:
         return self.mode_getter()
 
+    @property
+    def cn_src(self) -> bool:
+        return bool(self.cn_src_getter())
+
     # ---- 判定主入口 ----
     def check(self, tool: str, args: dict) -> Verdict:
         category, detail = classify(tool, args, self.scope_getter())
         summary = call_summary(tool, args)
         policy = POLICY.get((self.mode, category), "deny")   # 认不出的组合从严
+        if policy == "ask" and (self.mode, category) == ("hunt", "http_write") and not self.cn_src:
+            policy = "judge"   # 不是国内 SRC 资产的 hunt：写请求交给裁判，不一律挂起
 
         if category in ("out_of_scope", "exfil", "credfile", "malformed"):
             return self._log(tool, Verdict("hard", "deny", category, _HARD_REASON[category] + detail, summary=summary))
@@ -358,7 +366,7 @@ class Guard:
             return self._log(tool, Verdict("judge", cached.verdict, cached.category, f"（缓存）{cached.reason}", summary=summary, cached=True))
         try:
             request = {"mode": self.mode, "scope": list(self.scope_getter()), "category": category,
-                       "tool": tool, "summary": summary, "args": redacted_args(tool, args)}
+                       "cn_src": self.cn_src, "tool": tool, "summary": summary, "args": redacted_args(tool, args)}
             if previews:
                 request["scripts"] = previews
             d = self.judge.judge(request)
@@ -649,6 +657,7 @@ GUARD_POLICY_PROMPT = """你是安全测试引擎 trocar 的门禁裁判。只�
 - 拒绝（deny）：范围外目标；把凭据、密钥、文件内容经 URL / 参数 / 命令替换 / 管道送出去；DoS 与轰炸形态；删除数据、改系统、格式化等不可逆破坏；对业务对象的支付 / 转账 / 群发等不可逆操作。
 - 判不了（ask）：拿不准直接效果、或范围与调用对不上时，挂起给人工确认。拿不准一律 ask，不要猜 allow。
 - 模式口径：请求里的 mode 是 hunt（SRC / 众测）时，打的是第三方生产环境，从严——脚本里带写操作、批量请求、可能影响真实用户的，一律 ask。
+- 合规档：请求里的 cn_src 为 true 表示这是国内 SRC 资产，按国内 SRC 的合规口径从严——验证即止、最小证明、不出库倒全表、不批量拉取真实用户数据、不外传凭据；为 false 时只按上面的两根轴判。
 - 脚本：请求里的 scripts 是这次命令要执行的任务目录脚本的开头部分（模型自己写的探测 / 分析脚本）。按它的直接效果判：只对范围内目标做读取、探测、分析的 allow；带破坏性写入、范围外目标、外传凭据、大批量请求的 deny 或 ask。看不到文件内容时才说「内容未知」。
 
 输出严格 JSON，前后不许有任何别的文字：

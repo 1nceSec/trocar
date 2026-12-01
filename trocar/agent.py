@@ -198,7 +198,8 @@ class Runner:
         if self._guard is not None:
             return self._guard
         return Guard(lambda: self.task.mode, lambda: self.task.scope,
-                     self.task_dir / "guard-rules.json", self.task_dir / "guard.log", task_dir=self.task_dir)
+                     self.task_dir / "guard-rules.json", self.task_dir / "guard.log", task_dir=self.task_dir,
+                     cn_src_getter=lambda: bool(self.task.cn_src))
 
     @property
     def task_dir(self) -> Path:

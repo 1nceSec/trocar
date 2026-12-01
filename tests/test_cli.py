@@ -313,7 +313,7 @@ class DockerfileTest(TempDirCase):
         """照着 Dockerfile 的 COPY 行，在一个空目录里摆出镜像里的文件布局。"""
         text = (REPO / "Dockerfile").read_text(encoding="utf-8")
         copies = [line.split()[1:-1] for line in text.splitlines() if line.startswith("COPY ")]
-        self.assertEqual(len(copies), 5)
+        self.assertEqual(len(copies), 3)   # 公开版镜像只有引擎、skills/ 和 README：方法论由用户自己放进来
         image = self.tmp / "image"
         for srcs in copies:
             for src in srcs:
@@ -323,7 +323,7 @@ class DockerfileTest(TempDirCase):
                 else:
                     (image / src).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy(REPO / src, image / src)
-        self.assertEqual(sorted(p.name for p in image.iterdir()), ["AGENTS.md", "README.md", "modes", "rules", "skills", "trocar"])
+        self.assertEqual(sorted(p.name for p in image.iterdir()), ["README.md", "skills", "trocar"])
         for gone in ("tests", "attic", "packages", "sessions", "Dockerfile"):
             self.assertFalse((image / gone).exists(), gone)
         return image

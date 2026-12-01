@@ -158,3 +158,13 @@ form.ask-form button.off{background:#21262d;border:1px solid var(--bd);color:var
 .new-task .go:hover{background:#388bfd}
 .stx.big{font-size:12.5px;padding:1px 10px}
 .panel.new{border-color:#2f4560}
+
+/* 模式说明、合规档勾选、任务页的模式切换表单、总览页的加载情况面板 */
+.hint{color:var(--muted);font-size:12.5px;line-height:1.6}
+.hint b{color:var(--tx);font-weight:600}
+.check{display:inline-flex;gap:6px;align-items:center;font-size:13px;color:var(--tx);cursor:pointer}
+.check input{margin:0}
+.ask-form select{background:#0d1117;border:1px solid var(--bd);border-radius:6px;color:var(--tx);padding:6px 10px;font:13px inherit}
+.ask-form .check{margin-right:10px}
+table.spec td:first-child{color:var(--muted);white-space:nowrap}
+.spec-panel .scroller-t{max-height:none}

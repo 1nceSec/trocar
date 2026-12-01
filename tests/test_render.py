@@ -215,7 +215,7 @@ class IndexPageTest(unittest.TestCase):
         self.assertIn('<meta name="trocar-stamp" content="idx">', html)
         self.assertIn('"/stamp"', html)
         for part in ('action="/tasks"', 'name="mode"', 'name="target"', 'name="scope"', 'name="credentials"', 'name="max_rounds"',
-                     'value="60"', "<option value=\"hunt\">漏洞挖掘</option>", "<option value=\"redteam\">红队</option>"):
+                     'value="60"', "<option value=\"hunt\">漏洞挖掘（hunt）</option>", "<option value=\"redteam\">红队（redteam）</option>"):
             self.assertIn(part, html, part)
         for t in tasks:
             self.assertIn(f'<a class="task m-{t.mode}" href="/tasks/{t.id}">', html)

@@ -211,6 +211,7 @@ class Task:
     next_step: str = ""
     question: str = ""            # 暂停时等用户回答的问题
     guard_pending: dict | None = None   # 门禁待审卡（脱敏）：面板据此渲染批准 / 拒绝；原始调用只在内存里
+    cn_src: bool = False          # 国内 SRC 资产：才走红线档（hunt 的写请求一律挂起、裁判从严）；其它资产用默认口径
     facts: list[Fact] = field(default_factory=list)
     intents: list[Intent] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
@@ -244,12 +245,40 @@ class Task:
     def touch(self) -> None:
         self.updated = _now()
 
+    def apply_mode(self, mode: str, cn_src: bool | None = None) -> str:
+        """切换模式或合规档。事实、意图、发现、决策都保留；路线图按新模式重建（旧路线图的格子不跨模式沿用）。
+        返回给面板看的一句话；出错时以「错误：」开头。"""
+        if mode not in MODES:
+            return f"错误：没有 {mode!r} 这个模式。"
+        if mode == self.mode and cn_src is None:
+            return "错误：模式没变。"
+        if mode != self.mode:
+            old, self.mode = self.mode, mode
+            self.matrix_cols = list(MATRIX_COLS[mode]) if mode in MATRIX_COLS else []
+            self.matrix_rows = []
+            self.stages = ([Stage(name=s, key=dict(STAGE_WORDS)[STAGE_DEFAULT_WORD[s]], word=STAGE_DEFAULT_WORD[s]) for s in STAGES]
+                           if mode == "redteam" else [])
+            if mode != "hunt":
+                self.chains, self.seeds = [], []
+            note = f"切换模式 {old} → {mode}：路线图重建，事实 / 意图 / 发现保留"
+        else:
+            note = "合规档调整"
+        parts = [note]
+        if cn_src is not None:
+            self.cn_src = bool(cn_src)
+            parts.append(f"{'国内 SRC 红线档' if self.cn_src else '默认口径'}")
+        parts.append("从此按新口径继续")
+        self.decisions.append(Decision(self.round, parts))
+        self.touch()
+        return "。".join(parts[:2]) + "。"
+
     def to_dict(self) -> dict:
         return {
             "id": self.id, "mode": self.mode, "target": self.target, "scope": list(self.scope), "status": self.status,
             "outcome": self.outcome, "round": self.round, "max_rounds": self.max_rounds, "created": self.created, "updated": self.updated,
             "summary": self.summary, "next_step": self.next_step, "question": self.question,
             "guard_pending": dict(self.guard_pending) if self.guard_pending else None,
+            "cn_src": bool(self.cn_src),
             "facts": [vars(f) for f in self.facts],
             "intents": [vars(i) for i in self.intents],
             "findings": [vars(v) for v in self.findings],
@@ -272,6 +301,7 @@ class Task:
                    created=int(d.get("created", 0)), updated=int(d.get("updated", 0)), summary=d.get("summary", ""), next_step=d.get("next_step", ""),
                    question=d.get("question", ""), matrix_cols=list(d.get("matrix_cols", [])), log=list(d.get("log", [])))
         task.guard_pending = d.get("guard_pending") or None
+        task.cn_src = bool(d.get("cn_src", False))
         task.facts = [Fact(**x) for x in d.get("facts", [])]
         task.intents = [Intent(**x) for x in d.get("intents", [])]
         task.findings = [Finding(**x) for x in d.get("findings", [])]

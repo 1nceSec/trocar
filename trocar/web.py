@@ -59,7 +59,8 @@ class Service:
         if not self.guard and self.guard_judge is None:
             return None
         return Guard(lambda: task.mode, lambda: task.scope, self.store.dir_of(task.id) / "guard-rules.json",
-                     self.store.dir_of(task.id) / "guard.log", judge=self.guard_judge, task_dir=self.store.dir_of(task.id))
+                     self.store.dir_of(task.id) / "guard.log", judge=self.guard_judge, task_dir=self.store.dir_of(task.id),
+                     cn_src_getter=lambda: bool(task.cn_src))
 
     def _runner(self, task: Task) -> Runner:
         with self.lock:
@@ -109,7 +110,7 @@ class Service:
                 return None
             return self._reconcile(task)
 
-    def create(self, mode: str, target: str, scope=None, credentials: str = "", max_rounds: int = 60) -> Task:
+    def create(self, mode: str, target: str, scope=None, credentials: str = "", max_rounds: int = 60, cn_src: bool | None = None) -> Task:
         target = (target or "").strip()
         if not target:
             raise ValueError("目标不能为空")
@@ -118,11 +119,35 @@ class Service:
         scope = [s.strip() for s in (scope or []) if s and s.strip()]
         with self.lock:
             task = Task.new(mode, target, scope, task_id=self.store.unique_id(make_task_id(mode, target)), max_rounds=max_rounds)
+            task.cn_src = (mode == "hunt") if cn_src is None else bool(cn_src)   # 没说就按模式定：挖洞默认国内 SRC 红线档
             r = Runner(self.store, self.methodology, self._new_llm(), task, credentials, http_proxy=self.http_proxy,   # 模型没配好就在这里报错，不留半截任务
                        command_timeout_max=self.command_timeout_max, reground_minutes=self.reground_minutes, guard=self._make_guard(task))
             self.runners[task.id] = r
             r.start()   # 先锁住任务再存盘：别的进程不会在中间把它看成没人跑
             return r.snapshot()
+
+    def switch_mode(self, task_id: str, mode: str, cn_src: bool | None = None) -> Task | None:
+        """切换模式或合规档。只能在任务没在跑的时候切：路线图按新模式重建，事实 / 意图 / 发现保留；
+        下次续跑用新模式的提示词从头起（旧对话不沿用）。任务不存在返回 None。"""
+        with self.lock:
+            r = self.runners.get(task_id)
+            if r is not None and r.alive():
+                raise ValueError("任务正在跑，先停止再切换模式。")
+            task = r.task if r is not None else None
+            if task is None:
+                try:
+                    task = self.store.load(task_id)
+                except (ValueError, OSError, KeyError, TypeError):
+                    return None   # 没这个任务，或存档坏了：按不存在处理，不回 500
+            note = task.apply_mode(mode, cn_src)
+            if note.startswith("错误："):
+                raise ValueError(note[3:])
+            if r is not None:
+                r.messages, r._pending, r._guard_pending = None, None, None   # 旧对话按旧模式展开的，不带到新模式
+                r._save()
+            else:
+                self.store.save(task)
+            return self.get(task_id)
 
     def resume(self, task_id: str, answer: str = "", credentials: str = "", extra_scope=None, guard_action: str = "") -> Task | None:
         """续跑：暂停的任务带上回答继续；门禁待审用 guard_action（approve_once / approve_always / deny）；
@@ -144,34 +169,48 @@ class Service:
     def answer(self, task_id: str, text: str = "", extra_scope=None, guard_action: str = "") -> Task | None:
         return self.resume(task_id, text, extra_scope=extra_scope, guard_action=guard_action)
 
+    def spec_summary(self) -> dict:
+        """总览页的「方法论」面板：身份 / 红线 / 各 mode 来自文件还是内置、加载了哪些 skill、裁判配没配、门禁挂不挂。"""
+        info = self.methodology.spec_summary()
+        info.update(judge=self.guard_judge is not None, guard=self.guard,
+                    gate_on=self.guard or self.guard_judge is not None)
+        return info
+
     # ---- 门禁：待审卡的批准 / 拒绝走 answer(guard_action=…)；规则表和审计日志在这里读写 ----
+    def _task_guard(self, task: Task) -> Guard:
+        """只为读写规则表和门禁日志用的门禁：不建 Runner、不需要模型。
+        以前这里走 _runner()，没配模型时连看一眼任务页都会 500。"""
+        return Guard(lambda: task.mode, lambda: task.scope, self.store.dir_of(task.id) / "guard-rules.json",
+                     self.store.dir_of(task.id) / "guard.log", task_dir=self.store.dir_of(task.id),
+                     cn_src_getter=lambda: bool(task.cn_src))
+
     def guard_rules(self, task_id: str) -> list[dict]:
         task = self.get(task_id)
         if task is None:
             return []
-        return self._runner(task).guard.rules()
+        return self._task_guard(task).rules()
 
     def guard_log(self, task_id: str, n: int = 30) -> list[dict]:
         task = self.get(task_id)
         if task is None:
             return []
-        return self._runner(task).guard.tail_log(n)
+        return self._task_guard(task).tail_log(n)
 
     def guard_rule_ops(self, task_id: str, op: str, **kw) -> dict:
         """op：add / remove / toggle。返回给面板的一句话结果。任务不存在回错误而不是 500。"""
         task = self.get(task_id)
         if task is None:
             return {"ok": False, "error": f"没有任务 {task_id}"}
-        r = self._runner(task)
+        r = self._task_guard(task)   # 规则表是文件：任务在跑时引擎每次判定都重新读盘，这里改了立即生效
         if op == "add":
-            entry = r.guard.add_rule(kw.get("action") or "deny", tool=kw.get("tool") or "*", host=kw.get("host") or "",
-                                     method=kw.get("method") or "", path=kw.get("path") or "",
-                                     reason=kw.get("reason") or "", ttl_hours=float(kw["ttl_hours"]) if kw.get("ttl_hours") else None)
+            entry = r.add_rule(kw.get("action") or "deny", tool=kw.get("tool") or "*", host=kw.get("host") or "",
+                               method=kw.get("method") or "", path=kw.get("path") or "",
+                               reason=kw.get("reason") or "", ttl_hours=float(kw["ttl_hours"]) if kw.get("ttl_hours") else None)
             return {"ok": True, "rule": entry}
         if op == "remove":
-            return {"ok": r.guard.remove_rule(kw.get("id") or "")}
+            return {"ok": r.remove_rule(kw.get("id") or "")}
         if op == "toggle":
-            return {"ok": r.guard.toggle_rule(kw.get("id") or "")}
+            return {"ok": r.toggle_rule(kw.get("id") or "")}
         return {"ok": False, "error": f"没有 {op!r} 这个操作"}
 
     def guard_legacy(self, task_id: str) -> dict | None:
@@ -189,7 +228,7 @@ class Service:
         task = self.get(task_id)
         if task is None:
             return None
-        return adopt_history(self._runner(task).guard, self.store.dir_of(task_id))
+        return adopt_history(self._task_guard(task), self.store.dir_of(task_id))
 
     def stop(self, task_id: str) -> bool:
         r = self.runners.get(task_id)
@@ -359,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
     def _get(self):
         svc, path = self.service, urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if path in ("/", "/index.html"):
-            return self._send(200, index_html(svc.list_tasks(), live=True, token=self._token(), stamp=svc.stamp()))
+            return self._send(200, index_html(svc.list_tasks(), live=True, token=self._token(), stamp=svc.stamp(), spec=svc.spec_summary()))
         if path == "/stamp":
             return self._send(200, svc.stamp(), "text/plain; charset=utf-8")
         if path == "/static/dashboard.css":
@@ -417,7 +456,8 @@ class Handler(BaseHTTPRequestHandler):
             scope = body.get("scope") or []
             if isinstance(scope, str):
                 scope = _parse_scope(scope)
-            task = svc.create(body.get("mode") or "", body.get("target") or "", scope, body.get("credentials") or "", int(body.get("max_rounds") or 60))
+            cn_src = None if "cn_src" not in body else str(body.get("cn_src")).lower() not in ("off", "false", "0", "no")   # 没勾 = 不提交 = 按模式默认
+            task = svc.create(body.get("mode") or "", body.get("target") or "", scope, body.get("credentials") or "", int(body.get("max_rounds") or 60), cn_src=cn_src)
             return self._redirect(f"/tasks/{urllib.parse.quote(task.id)}" + q)
         m = _TASK_PATH.match(path)
         if not m:
@@ -442,6 +482,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._redirect(back)
         if rest == "/guard-adopt":   # 旧任务迁移：沿用升级前已执行过的写端点（POST 才动，跨站表单过不了上面的门）
             if svc.guard_adopt(task_id) is None:
+                return self._send(404, "没有这个任务", "text/plain; charset=utf-8")
+            return self._redirect(back)
+        if rest == "/mode":   # 切换模式 / 合规档：只能在任务没在跑的时候切；在跑会抛 ValueError → 400
+            body = self._read_body()
+            if svc.switch_mode(task_id, body.get("mode") or "", cn_src="cn_src" in body) is None:
                 return self._send(404, "没有这个任务", "text/plain; charset=utf-8")
             return self._redirect(back)
         if rest == "/stop":

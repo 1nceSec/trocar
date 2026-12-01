@@ -67,13 +67,24 @@ def wait_done(runner, timeout=10):
 class TestHuntTighter(unittest.TestCase):
     """① hunt 比 pentest 更紧：范围内的写请求不交给裁判自动放行，一律挂起；规则可以按端点放宽。"""
 
-    def test_hunt_write_asks_even_with_allow_judge(self):
+    def test_hunt_write_asks_on_cn_src_even_with_allow_judge(self):
         j = ScriptedJudge([{"decision": "allow", "reason": "裁判说行"}])
-        g = Guard(lambda: "hunt", lambda: list(SCOPE), judge=j)
+        g = Guard(lambda: "hunt", lambda: list(SCOPE), judge=j, cn_src_getter=lambda: True)
         v = g.check("http_request", {"url": "http://example.com/api/search", "method": "POST", "body": "q=1"})
         self.assertEqual((v.stage, v.verdict), ("policy", "ask"))
         self.assertIn("hunt 模式的写请求", v.reason)
-        self.assertEqual(j.requests, [])   # 没问裁判：hunt 的写请求不归裁判放
+        self.assertEqual(j.requests, [])   # 国内 SRC 档：没问裁判，写请求不归裁判放
+
+    def test_hunt_write_goes_to_judge_when_not_cn_src(self):
+        """红线只针对国内 SRC：境外 SRC 的 hunt 写请求进裁判，不一律挂起。"""
+        j = ScriptedJudge([{"decision": "allow", "reason": "常规业务请求"}])
+        g = Guard(lambda: "hunt", lambda: list(SCOPE), judge=j)          # 没给 cn_src_getter = 默认口径
+        v = g.check("http_request", {"url": "http://example.com/api/search", "method": "POST", "body": "q=1"})
+        self.assertEqual((v.stage, v.verdict), ("judge", "allow"))
+        self.assertEqual(j.requests[0]["cn_src"], False)
+        g2 = Guard(lambda: "hunt", lambda: list(SCOPE), judge=ScriptedJudge([{"decision": "allow", "reason": "x"}]), cn_src_getter=lambda: True)
+        g2.check("run_command", {"command": "python -c \"print(1)\""})    # 裁判请求里带合规档
+        self.assertEqual(g2.judge.requests[0]["cn_src"], True)
 
     def test_hunt_read_still_passes(self):
         g = Guard(lambda: "hunt", lambda: list(SCOPE))
