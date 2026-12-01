@@ -2,7 +2,7 @@
 
 # Trocar
 
-**AI-Powered Autonomous Penetration Testing Platform**
+**An engine that turns security-testing methodology into a standalone service**
 
 [中文](README.md) | English
 
@@ -11,305 +11,57 @@
 
 </div>
 
-## What is Trocar?
+## What is this?
 
-Trocar is an autonomous penetration testing system powered by AI. Give it a URL, it does the rest — JS analysis, endpoint discovery, vulnerability exploitation, and report generation.
+Trocar is a Python-standard-library engine that runs a security-testing **methodology** as an autonomous task: the loop is owned by code, the board is the source of truth, every tool call passes a guard, and each task gets a visual dashboard. No third-party dependencies, no host framework, ships with a Dockerfile.
 
-Five-phase "surgeon mode": **Threat Modeling → Precision Strike → Deep Reflection → Bypass → Deep Verification**
+**This repo ships the framework and the guard only — no methodology.** The engine carries a built-in generic prompt (how to record things on the board, how to cooperate with the guard, when to stop), so it runs out of the box. Your playbook goes into `skills/` as skills — see [skills/README.md](skills/README.md). The UI follows ARTEX's task views (exploration graph / findings / frontier / activity).
 
-Independently designed and implemented, with AI-assisted development. The decision loop draws on [LuaN1aoAgent](https://github.com/SanMuzZzZz/LuaN1aoAgent)'s Planner-Executor-Reflector; blackboard memory and "see A, then hit B" attack-chain thinking draw on related articles and practice. Trocar turns those ideas into a five-phase pipeline, a pentest-specific five-partition persistent blackboard, and on-demand knowledge modules with chain-upgrade rules.
+Four modes: `pentest` (coverage matrix), `hunt` (bug bounty, chain table), `redteam` (kill chain), `audit` (code audit, ledger + falsification).
 
-<div align="center">
-  <img src="Trocar.png" alt="Trocar UI" width="900">
-</div>
-
-## Features
-
-- **Blackboard Architecture** — Five-partition persistent memory (attack surfaces / verified findings / pending hypotheses / exploits / failure records) to avoid redundant probing
-- **34 Vulnerability Knowledge Modules** — Covers IDOR, SQLi, XSS, SSRF, RCE, JWT, GraphQL, WebSocket and more; auto-loads matching modules based on target characteristics
-- **Thinking Levels** — 5 adjustable levels (Low / Medium / High / XHigh / Max) to control reasoning depth and token cost
-- **Verification Iron Rule** — Every finding MUST have real curl request evidence; model self-assertion doesn't count
-- **Multi-Lens Rotation** — 6 analysis perspectives across 4 phases, systematic coverage like a team of specialists
-- **Auto-Convergence** — Stops after N consecutive rounds with no new findings
-- **Browser Setup Wizard** — Configure API Key in browser on first launch, zero config file editing
-- **Multi-Model Support** — Anthropic Claude / OpenAI / DeepSeek / Qwen / GLM and any OpenAI-compatible API
-- **Real-time Streaming** — WebSocket push of AI testing process and tool execution results
-- **Security Sandbox** — Built-in dangerous command blocking + file write path restriction
-- **Concurrent Sessions** — Test multiple targets simultaneously
-- **Handoff Document** — One-click session handoff doc (blackboard state + findings + attack surfaces + failure records) for session resume
-- **Docker Ready** — One command to deploy
-
-## Quick Start
-
-### Option 1: Clone & Run
-
-```bash
-git clone https://github.com/1nceSec/trocar.git
-cd trocar
-pip install -r requirements.txt
-python app.py
-```
-
-Open **http://127.0.0.1:9899** in your browser. First launch will guide you through API Key setup.
-
-### Option 2: Docker
-
-Pull and run:
-
-```bash
-docker pull ox1dq/trocar:latest
-docker run -d --name trocar -p 9899:9899 -v trocar-data:/app/data ox1dq/trocar:latest
-```
-
-LAN access (allow connections from other devices):
-
-```bash
-docker run -d --name trocar -p 9899:9899 -v trocar-data:/app/data -e HOST=0.0.0.0 ox1dq/trocar:latest
-```
-
-Open **http://127.0.0.1:9899** in your browser.
-
-View logs:
-
-```bash
-docker logs -f trocar
-```
-
-Stop and remove:
-
-```bash
-docker stop trocar
-docker rm trocar
-```
-
-**Docker Compose (optional):** Create `docker-compose.yml`:
-
-```yaml
-version: '3.8'
-services:
-  trocar:
-    image: ox1dq/trocar:latest
-    ports:
-      - "9899:9899"
-    volumes:
-      - trocar-data:/app/data
-    restart: unless-stopped
-volumes:
-  trocar-data:
-```
-
-Start:
-
-```bash
-docker compose up -d
-```
-
-### Option 3: Windows Double-Click
+## Usage
 
 ```
-1. Download and extract the ZIP from Releases
-2. Double-click start.bat
-3. Open http://127.0.0.1:9899
+TROCAR_LLM_API=anthropic|openai   TROCAR_LLM_BASE_URL=…   TROCAR_LLM_MODEL=…   TROCAR_LLM_API_KEY=…
 ```
 
-## Upgrading
-
-Trocar does not auto-update. After a new release, update manually based on your deployment method.
-
-### Git Clone
-
-```bash
-cd trocar
-git pull
-pip install -r requirements.txt
-python app.py
+```powershell
+python -m trocar run --mode hunt --target https://target --scope "*.example.com,10.0.0.0/24"
+python -m trocar run --root D:\my-specs --mode pentest --target https://target   # methodology outside the repo
+python -m trocar serve --port 8000 --sessions sessions     # binds 127.0.0.1 by default
+python -X utf8 -m unittest discover -s tests               # 230 tests, standard library only
 ```
 
-### Docker
-
-Pull the latest image:
-
-```bash
-docker pull ox1dq/trocar:latest
+```powershell
+docker build -t trocar .
+docker run --rm -p 127.0.0.1:8000:8000 -v trocar-data:/data -e TROCAR_LOCAL_ONLY=1 -e TROCAR_LLM_… trocar
 ```
 
-Stop and remove the old container (data volume is preserved):
+## Dashboard
 
-```bash
-docker stop trocar
-docker rm trocar
-```
+- **Overview**: new-task form (each mode with a one-line description), a **methodology panel** (where the identity / red lines / each mode come from — file or built-in — which skills are loaded, whether the judge is configured), one card per task.
+- **Task page**: exploration graph (facts F-n → intents I-n → findings V-n → goal), findings, intent frontier, facts, roadmap, decision timeline, activity feed, guard (pending cards / intercept history / task rules).
+- **Switch mode**: when a task is not running you can switch between the four modes or change the compliance tier. Facts, intents and findings are kept; the roadmap is rebuilt for the new mode and the next resume starts with the new mode's prompt.
+- **Compliance tier**: tick "国内 SRC 资产" to enable the strict red-line tier — in `hunt` mode in-scope write requests are always held for a human and the judge is stricter. Unticked means the per-mode default (hunt → CN SRC, others → default). The current tier and gate policy are shown on the task page and the overview cards.
 
-Start with the new image:
+## Guard
 
-```bash
-docker run -d --name trocar -p 9899:9899 -v trocar-data:/app/data ox1dq/trocar:latest
-```
+Every tool call goes through `trocar/guard.py` at the single entry point `call_tool()`:
 
-Docker Compose users:
+1. **Deterministic layer** — out-of-scope targets, exfiltration shapes, reads of system credential files and malformed hosts are denied; destructive endpoints are held for a human.
+2. **Task rules** — `guard-rules.json` in the task directory, editable from the dashboard; "always allow" on a pending card becomes a rule. Rules cannot override hard denies or mode policy.
+3. **Judge** — gray-zone calls (in-scope state-changing requests, network commands, local scripts) go to an LLM judge that only decides the direct effect of this one call, returning strict JSON. When the judge is missing or unreachable, gray-zone calls are held for a human.
 
-```bash
-docker compose pull
-docker compose up -d
-```
+Set `TROCAR_JUDGE_MODEL` to use a cheap, fast model for the judge (same endpoint and key as the main model). The judge sees the head of scripts referenced by a command; its cache is keyed by command + script content. `audit` mode never touches the network.
 
-> The `trocar-data` volume is independent of the container — updating won't lose your session data or configuration.
+## Security model
 
-### Windows ZIP
+- Binds to 127.0.0.1 by default; without a token the Host header is always validated (DNS-rebinding defence). Exposing the service requires a token.
+- Write operations validate Origin / Sec-Fetch-Site.
+- `http_request` only reaches in-scope hosts and re-checks scope on every redirect hop; sensitive header values are redacted in logs.
+- File tools are confined to the task directory; board, transcript and guard files are reserved.
+- Credentials only enter the task's prompt and are never persisted; one process per task (file lock).
 
-```
-1. Download the latest ZIP from Releases
-2. Extract and overwrite the old directory (back up data/ first)
-3. Double-click start.bat
-```
+## What changed in v2
 
-## Configuration
-
-### Environment Variables (.env)
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `ANTHROPIC_API_KEY` | API Key (configured via browser on first launch) | - |
-| `MODEL` | Default model | claude-sonnet-5 |
-| `MAX_TOKENS` | Max output tokens | 16384 |
-| `BURP_PROXY` | Burp proxy address (optional) | http://127.0.0.1:8080 |
-| `MAX_CONCURRENT` | Max concurrent sessions | 3 |
-| `MAX_TURNS` | Max conversation turns | 200 |
-| `NO_FINDING_STOP` | Auto-stop after N rounds without findings | 8 |
-| `HOST` | Listen address | 127.0.0.1 |
-| `PORT` | Listen port | 9899 |
-
-### Web UI Settings (Runtime)
-
-Click **Settings** in the top-right corner to change provider, model, API Key, Base URL, Burp proxy, and concurrency at runtime.
-
-### Skill Editor
-
-Click **Skill** to edit the core strategy file (SKILL.md) online. New sessions will use the updated Skill.
-
-## Multi-Model Support
-
-| Provider | Base URL | Model |
-|----------|----------|-------|
-| Anthropic | `https://api.anthropic.com` | `claude-sonnet-5` |
-| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-v4-pro` |
-| Qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-3.7-max` |
-| GLM | `https://open.bigmodel.cn/api/paas/v4` | `glm-5.3` |
-| Ollama | `http://127.0.0.1:11434/v1` | `llama3.1` |
-| OpenAI | `https://api.openai.com/v1` | `gpt-4o` |
-
-> Note: Non-Claude models' effectiveness depends on the model's own security knowledge and reasoning capabilities.
-
-## How It Works
-
-```
-Input: https://target.com
-
-Phase 1: Threat Modeling
-  Lens: Surface Recon → curl pages, probe sensitive paths, collect endpoints
-  Lens: JS Reverse   → download JS, search for hardcoded keys/secrets
-
-Phase 2: Precision Strike
-  Lens: Unauth Probe  → test each endpoint without authentication
-  Lens: Exploit Craft  → build PoC for hypotheses, verify with real requests
-
-Phase 3: Bypass
-  Lens: Bypass 403    → path truncation, parameter pollution, UA spoofing...
-
-Phase 4: Deep Verification
-  Lens: Deep Verify   → assess real impact, expand attack surface
-
-Auto-stop after N rounds with no new findings
-```
-
-## Architecture
-
-```
-trocar/
-├── app.py              # FastAPI app (REST API + WebSocket)
-├── engine.py           # AI engine (session loop + tool calls + model tiering)
-├── llm.py              # LLM abstraction (Anthropic Tool Use + OpenAI compat)
-├── tools.py            # Tool sandbox (cmd exec / file I/O / blackboard + safety)
-├── db.py               # SQLite database (with blackboard 5-partition table)
-├── events.py           # WebSocket event bus
-├── prompt.py           # Prompt builder (blackboard protocol + verification rule + KB index)
-├── settings.py         # Runtime settings
-├── config.py           # Environment config
-├── Dockerfile          # Docker deployment
-├── knowledge/          # 34 vulnerability knowledge modules (IDOR/SQLi/XSS/SSRF/RCE...)
-├── templates/
-│   ├── index.html      # Dashboard
-│   └── setup.html      # First-launch setup wizard
-└── data/               # Runtime data (auto-created)
-```
-
-## Handoff Document
-
-After a test session ends, you can generate a handoff document with one click, exporting the full test state:
-
-- Blackboard data across all 5 partitions (attack surfaces, verified findings, pending hypotheses, exploits, failure records)
-- Confirmed vulnerability list with PoCs
-- AI conversation history summary
-
-**How to use:**
-
-- UI: Click the "Handoff" button on the session card
-- API: `GET /api/sessions/{id}/handoff`
-
-**Typical scenarios:**
-
-- Resume after interruption: Export current progress, continue from where you left off in a new session
-- Team collaboration: Hand off test results to other team members
-- Archiving: Preserve the complete test process and findings
-
-## API Reference
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/` | Dashboard (setup wizard on first visit) |
-| POST | `/api/setup` | First-time API Key configuration |
-| POST | `/api/sessions` | Create test session |
-| GET | `/api/sessions` | List all sessions |
-| GET | `/api/sessions/{id}` | Get session details |
-| POST | `/api/sessions/{id}/stop` | Stop session |
-| POST | `/api/sessions/{id}/pause` | Pause session |
-| POST | `/api/sessions/{id}/resume` | Resume session |
-| PUT | `/api/sessions/{id}/group` | Set session group |
-| DELETE | `/api/sessions/{id}` | Delete session |
-| POST | `/api/sessions/{id}/input` | Send user message |
-| GET | `/api/sessions/{id}/findings` | Get vulnerability list |
-| GET | `/api/sessions/{id}/blackboard` | Get blackboard content |
-| GET | `/api/sessions/{id}/blackboard/summary` | Blackboard 5-partition stats |
-| GET | `/api/sessions/{id}/logs` | Get conversation logs |
-| GET | `/api/sessions/{id}/report` | Export Markdown report |
-| GET | `/api/sessions/{id}/handoff` | Generate handoff document (session resume) |
-| GET | `/api/groups` | List groups |
-| GET | `/api/health` | Health check |
-| GET | `/api/settings` | Get settings |
-| PUT | `/api/settings` | Update settings |
-| POST | `/api/speedtest` | Model speed test |
-| GET | `/api/skill` | Get Skill |
-| PUT | `/api/skill` | Update Skill |
-| WS | `/ws/{id}` | WebSocket real-time push |
-
-## Inspiration & What Trocar Adds
-
-Trocar turns existing ideas into a working pentest agent; it does not claim to invent the methodology from scratch.
-
-| Inspiration | What Trocar adds |
-|---|---|
-| [LuaN1aoAgent](https://github.com/SanMuzZzZz/LuaN1aoAgent) Planner-Executor-Reflector | Single-model **six-lens rotation** instead of multi-role / multi-model coordination; the loop is expanded into a **five-phase pipeline**: threat modeling → precision strike → deep reflection → bypass → deep verification |
-| Classic blackboard (shared workspace: many writers, one memory) | Split for pentesting into **five partitions** (attack surfaces / verified findings / pending hypotheses / exploits / failure records), **persisted in SQLite**, with a summary injected every turn; failure records stop repeated probing |
-| Breakthrough short-table ("see A, then hit B" chaining) | Compressed into **12 injectable rules**, bound to 38 feature mappings and 34 knowledge modules loaded **on demand**; chains only after the **verification iron rule** (real HTTP evidence), so unconfirmed findings do not spawn guesswork |
-
-On the product side: FastAPI + WebSocket console, one-command Docker, multi-model support, pause/resume, and handoff export.
-
-## Acknowledgements
-
-- [LuaN1aoAgent](https://github.com/SanMuzZzZz/LuaN1aoAgent) — Decision-loop inspiration (Planner-Executor-Reflector)
-- Blackboard architecture — Classic AI shared-workspace idea
-- Breakthrough short-table — Pentest "see A, then hit B" chaining (articles and practice)
-
-## License
-
-MIT
+v1 was a web application with a database and templates. v2 is a standard-library engine: state lives in the task directory, the loop / roadmap / guard are owned by code, and the methodology is a pluggable skill. The v1 code is preserved under the `v1.x` tags.

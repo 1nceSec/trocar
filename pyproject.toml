@@ -1,0 +1,19 @@
+[project]
+name = "trocar"
+version = "0.1.0"
+description = "把方法论规格跑成独立的安全测试服务"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+trocar = "trocar.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["trocar*"]
+
+[tool.setuptools.package-data]
+trocar = ["static/*.css"]
