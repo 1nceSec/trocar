@@ -291,8 +291,12 @@ class ExposureTest(WebCase):
             make_server(svc, "0.0.0.0", 0)
         with self.assertRaises(ValueError):
             make_server(svc, "192.168.1.5", 0)
-        self.assertEqual(make_server(svc, "127.0.0.1", 0).strict_host, True)
-        self.assertEqual(make_server(Service(llm=ScriptedLLM([]), sessions=self.tmp / "s", token="t"), "0.0.0.0", 0).strict_host, False)
+        s1 = make_server(svc, "127.0.0.1", 0)
+        self.assertEqual(s1.strict_host, True)
+        s2 = make_server(Service(llm=ScriptedLLM([]), sessions=self.tmp / "s", token="t"), "0.0.0.0", 0)
+        self.assertEqual(s2.strict_host, False)
+        for s in (s1, s2):
+            s.server_close()   # 只查属性不 serve 也要关：不关就漏一个监听 socket（ResourceWarning）
 
     def test_local_only_container_mode_keeps_host_check(self):
         svc = Service(llm=ScriptedLLM([]), sessions=self.tmp / "s")

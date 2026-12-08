@@ -297,6 +297,34 @@ class TaskStoreTest(TempDirCase):
         self.assertEqual(errors, [])          # 性质：读写同时进行时，写方不失败、读方不读到半截或扑空
         self.assertGreater(seen[0], 2)        # 机器忙时存盘会慢，只验证窗口内确实一直在写（曾经写 20，全量跑时偶发抖动）
 
+    def test_load_waits_out_a_locked_file(self):
+        """task.json 被别的线程锁住（杀软扫描的样子）时，load 要等它解锁，
+        而不是看 tmp 不在就 3 次快速放弃（2026-12-08 全量跑真踩过：PermissionError 直接把读挂了）。"""
+        if os.name != "nt":
+            self.skipTest("Windows 特有的共享锁")
+        import msvcrt
+
+        def unlock_later():
+            time.sleep(0.3)
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            except (ValueError, OSError):   # load 已经放弃了、finally 把文件关了：别再吵
+                pass
+        store = TaskStore(self.tmp / "s")
+        task = Task.new("hunt", "https://x.example", task_id="locked")
+        task.round = 7
+        store.save(task)
+        fh = open(self.tmp / "s" / "locked" / "task.json", "r+b")
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)   # 锁第一个字节：读方的 read 撞共享冲突
+        unlock = threading.Thread(target=unlock_later)
+        unlock.start()
+        try:
+            self.assertEqual(store.load("locked").round, 7)   # 旧实现 ~20ms 就放弃，锁 0.3s 才放
+        finally:
+            unlock.join(1.5)
+            fh.close()
+
 
 class TaskLockTest(TempDirCase):
     def test_exclusive_and_released(self):

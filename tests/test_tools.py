@@ -1,6 +1,7 @@
 """工具：授权范围、重定向逐跳检查、留痕与隐去、命令红线、文件边界、板工具、问用户 / 结束。"""
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import socket
 import sys
 import time
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -235,6 +237,15 @@ class CommandTest(TempDirCase):
         out = run_command(ctx, f'"{sys.executable}" -c "import subprocess,sys,time; subprocess.Popen([sys.executable,\'-c\',\'import time; time.sleep(30)\'])" & echo spawned', timeout=3)
         self.assertLess(time.time() - t0, 30, "超时后没有及时返回")
         self.assertIn("超时：超过 3s", out)
+
+    def test_timeout_reaps_the_killed_shell(self):
+        """超时杀掉的 shell 要被 wait 掉，别留一个没回收的 Popen 让 GC 喊 ResourceWarning（全量跑真报过）。"""
+        ctx = self.ctx()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResourceWarning)
+            out = run_command(ctx, f'"{sys.executable}" -c "import time; time.sleep(30)"', timeout=1)
+            gc.collect()   # 旧实现在这里回收没 wait 的 Popen，会把 ResourceWarning 变成硬错误
+        self.assertIn("超时：超过 1s", out)
 
     def test_timeout_and_truncation(self):
         ctx = self.ctx()

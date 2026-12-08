@@ -57,18 +57,24 @@ class TaskStore:
     def load(self, task_id: str) -> Task:
         d = self.dir_of(task_id)
         path = d / "task.json"
+        last: OSError | None = None
         for attempt in range(_REPLACE_TRIES):
             try:
                 return Task.from_dict(json.loads(path.read_text(encoding="utf-8")))
-            except (FileNotFoundError, PermissionError):
-                # Windows 上替换的瞬间，读的人会扑空：目标被短暂锁住或移走，此时 tmp 可能已不在了。
+            except FileNotFoundError:
+                # Windows 上替换的瞬间，读的人会扑空：目标被短暂移走，此时 tmp 可能已不在了。
                 # 「tmp 在」= 明确在替换，多等；「tmp 不在」也可能只是恰好撞进替换瞬间，给短宽限；
                 # 连续几次都不是替换才认定真读不了——确实不存在的任务不该被拖慢。
-                replacing = (d / "task.json.tmp").is_file()
-                if attempt >= 2 and not replacing:
+                if attempt >= 2 and not (d / "task.json.tmp").is_file():
                     raise
-                time.sleep(0.02 if replacing else 0.005)
-        raise FileNotFoundError(f"任务 {task_id!r} 的存档一直在被替换，读不到")
+                time.sleep(0.02)
+            except OSError as e:
+                # 文件在但读不了（PermissionError 等）：被杀软扫描或替换锁住了。
+                # 2026-12-08 全量压测真踩过：3 次快速重试全撞进锁窗口，tmp 又恰好不在，
+                # 真任务被当成不存在把读挂了。文件在 = 任务在，给满重试预算等它松手。
+                last = e
+                time.sleep(0.01)
+        raise last if last is not None else FileNotFoundError(f"任务 {task_id!r} 的存档一直读不到")
 
     def ids(self) -> list[str]:
         """任务目录名。只看目录，不读文件：正在跑的任务用内存里的快照，不必碰它的存档。"""

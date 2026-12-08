@@ -391,6 +391,10 @@ def run_command(ctx: ToolContext, command: str, timeout: float = 60) -> str:
             # 超时即杀、即返回。残余输出和管道都不等：孙进程攥着管道时，后续的 communicate
             # 和 pipe.close() 都会阻塞到孙进程退出（曾把一个任务挂死 44 分钟）。管道丢给守护线程异步关。
             p.kill()
+            try:
+                p.wait(timeout=5)   # 只等进程本体退出、不碰管道：没这一步，GC 回收 Popen 时进程可能还没死透，喊 ResourceWarning
+            except subprocess.TimeoutExpired:
+                pass
             out, err = e.stdout or b"", e.stderr or b""
             for pipe in (p.stdout, p.stderr):
                 if pipe is not None:
