@@ -346,6 +346,7 @@ class Runner:
         self._ctx = ctx   # 门禁待审的恢复要重放调用：留着这份上下文
         transcript = self.task_dir / "transcript.jsonl"
         idle, last_ground = 0, time.time()
+        self._wrapping = False   # 收尾轮标志：到轮次上限后给一次不计轮次的收尾（只在一次收尾内生效）
 
         while True:
             if self._stop.is_set() or stop_file.exists():
@@ -354,10 +355,13 @@ class Runner:
                 self._save()
                 return
             if task.round >= task.max_rounds:
-                task.finish("max_rounds", task.summary or f"跑满 {task.max_rounds} 轮，按上限停止。", task.next_step or "看板上的待办格，决定要不要续跑。")
-                self._save()
-                return
-            task.round += 1
+                if self._wrapping:   # 收尾轮也没说完：按上限收工
+                    task.finish("max_rounds", task.summary or f"跑满 {task.max_rounds} 轮，按上限停止。", task.next_step or "看板上的待办格，决定要不要续跑。")
+                    self._save()
+                    return
+                self._wrapping = True   # 第一次到顶不硬截：给一轮不计轮次的收尾，让模型把结论说完（真模型实测有发现没结论，跑满被截断）
+            else:
+                task.round += 1
             ground = ""
             if time.time() - last_ground >= self.reground_minutes * 60:   # 连续测试满了设定的时间：停一拍，重读速查卡
                 last_ground = time.time()
@@ -427,6 +431,17 @@ class Runner:
             idle = 0
             if ground:   # 速查卡跟着工具结果一起回给模型：不另外插一条 user 消息，严格的兼容接口也收
                 results[0] = (results[0][0], results[0][1] + ground)
+            # 轮次余量每轮可见：模型看不见预算就不会规划收尾（真模型实测把记账全堆到最后一轮，跑满被截断）
+            left = task.max_rounds - task.round
+            tail = f"\n\n（第 {task.round}/{task.max_rounds} 轮"
+            if left == 2:
+                tail += "，快到上限：开始把已确认的事实落板、准备结论"
+            elif left == 1:
+                tail += "，下一轮是最后一轮：这轮别再开新探测线了，把事实落板，下轮直接 finish"
+            elif left <= 0:
+                tail += "，已到上限：这是收尾轮——别再开新探测，把事实落板并调用 finish 给出结论和下一步"
+            tail += "）"
+            results[-1] = (results[-1][0], results[-1][1] + tail)
             llm.append_tool_results(self.messages, results)
             self._write(transcript, record)
             self._save()

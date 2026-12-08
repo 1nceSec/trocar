@@ -58,6 +58,35 @@ class EngineCase(TempDirCase):
 
 
 class LoopTest(EngineCase):
+    def test_round_budget_is_visible_to_the_model(self):
+        """每轮结果都带轮次余量，剩 2 轮内带收尾提醒：模型看不见预算就不会规划收尾
+        （真模型实测把记账全堆到最后一轮，跑满被截断）。"""
+        r, llm, task = self.run_task([
+            {"calls": [{"name": "board_view", "args": {}}]},
+            {"calls": [{"name": "board_view", "args": {}}]},
+        ], max_rounds=3)
+        self.assertTrue(wait_until(lambda: not r.alive()))
+        self.assertEqual(task.round, 3)
+        tools_of = lambda call: [m for m in call["messages"] if m["role"] == "tool"]
+        self.assertIn("第 1/3 轮", tools_of(llm.calls[1])[-1]["content"])          # 第 1 轮的结果带计数
+        self.assertNotIn("最后一轮", tools_of(llm.calls[1])[-1]["content"])
+        self.assertIn("第 2/3 轮", tools_of(llm.calls[2])[-1]["content"])          # 还剩 1 轮：带收尾提醒
+        self.assertIn("最后一轮", tools_of(llm.calls[2])[-1]["content"])
+
+    def test_wrapup_round_lets_the_model_finish(self):
+        """到轮次上限不硬截：给一次不计轮次的收尾轮，模型能把结论说完（真模型实测有发现没结论，跑满被截断）。"""
+        r, llm, task = self.run_task([
+            {"calls": [{"name": "board_view", "args": {}}]},
+            {"calls": [{"name": "board_view", "args": {}}]},
+            {"calls": [{"name": "board_view", "args": {}}]},
+            {"calls": [{"name": "finish", "args": {"outcome": "done", "summary": "收尾轮给出结论", "next_step": "换个端点"}}]},
+        ], max_rounds=3)
+        self.assertTrue(wait_until(lambda: not r.alive()))
+        self.assertEqual((task.status, task.outcome, task.round), ("finished", "done", 3))
+        self.assertEqual(task.summary, "收尾轮给出结论")
+        self.assertIn("收尾轮", [m for m in llm.calls[3]["messages"] if m["role"] == "tool"][-1]["content"])
+        self.assertEqual([f.text for f in task.facts], [])   # 收尾轮不计轮次：板上没有多余动作
+
     def test_pause_answer_finish(self):
         base = self.tg.base
         r, llm, task = self.run_task([
@@ -124,9 +153,9 @@ class LoopTest(EngineCase):
         r.start()
         self.assertTrue(wait_until(lambda: not r.alive()))
         self.assertEqual((task.status, task.outcome, task.round), ("finished", "max_rounds", 3))
-        self.assertEqual(len(llm.calls), 3)
+        self.assertEqual(len(llm.calls), 4)   # 3 轮 + 1 次不计轮次的收尾：上限会停，但给模型一次把结论说完的机会
         self.assertIn("待办格", task.next_step)
-        self.assertEqual(len(self.read("transcript.jsonl").splitlines()), 3)
+        self.assertEqual(len(self.read("transcript.jsonl").splitlines()), 4)
 
     def test_stop(self):
         sleep = f'"{sys.executable}" -c "import time; time.sleep(2.5)"'

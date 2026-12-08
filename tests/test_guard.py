@@ -10,6 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
+from helpers import Target
 from trocar.agent import GUARD_HOLD, Runner, TaskStore
 from trocar.board import Task
 from trocar.guard import CATEGORIES, POLICY, Guard, LLMGuardJudge, classify
@@ -395,9 +396,9 @@ class TestReviewFindings(unittest.TestCase):
 
 
 class TestCallToolWiring(unittest.TestCase):
-    def _ctx(self, guard):
+    def _ctx(self, guard, scope=None):
         ctx = ToolContext.__new__(ToolContext)
-        ctx.task = Task.new("pentest", "http://example.com", list(SCOPE))
+        ctx.task = Task.new("pentest", "http://example.com", list(scope or SCOPE))
         ctx.task_dir = Path(tempfile.mkdtemp())
         ctx.http_timeout_max, ctx.command_timeout_max, ctx.proxy, ctx.guard = 60, 300, "direct", guard
         return ctx
@@ -421,14 +422,19 @@ class TestCallToolWiring(unittest.TestCase):
         self.assertIsNotNone(cm.exception.verdict.summary)
 
     def test_ticket_replay_executes_after_approval(self):
-        g, _ = make_guard("pentest")
-        ctx = self._ctx(g)
-        call = type("C", (), {"name": "http_request", "args": {"url": "http://example.com/api/pay", "method": "POST", "body": "a=1"}})()
-        with self.assertRaises(GuardAsk):
-            call_tool(ctx, call, tool_funcs())
-        g.grant_once("http_request", call.args)
-        out = call_tool(ctx, call, tool_funcs())   # 批准后重放：票据放行，真正执行
+        # 批准后重放：票据放行，真正执行。打本地靶站——这测试曾经真打 example.com，
+        # 外网一抖（2026-12-08 全量跑）就「请求失败：timed out」假红。
+        with Target() as t:
+            scope = ["127.0.0.1"]
+            g, _ = make_guard("pentest", scope=scope)
+            ctx = self._ctx(g, scope)
+            call = type("C", (), {"name": "http_request", "args": {"url": f"{t.base}/api/pay", "method": "POST", "body": "a=1"}})()
+            with self.assertRaises(GuardAsk):
+                call_tool(ctx, call, tool_funcs())
+            g.grant_once("http_request", call.args)
+            out = call_tool(ctx, call, tool_funcs())
         self.assertIn("HTTP", out)
+        self.assertIn("/api/pay", t.hits[0][0])
 
 
 class TestAgentIntegration(unittest.TestCase):
